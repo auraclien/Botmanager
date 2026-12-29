@@ -11,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class BotScreen extends Screen {
-    private static String selected;
+    private static String selected; // null = главный аккаунт
     private static String nick = "";
     private static String message = "";
     private int knownBots;
@@ -23,23 +23,22 @@ public class BotScreen extends Screen {
     @Override
     protected void init() {
         knownBots = Bot.BOTS.size();
-        if (selected == null || !Bot.BOTS.containsKey(selected)) {
-            selected = Bot.BOTS.keySet().stream().sorted().findFirst().orElse(null);
-        }
+        if (selected != null && !Bot.BOTS.containsKey(selected)) selected = null;
         int x = width / 2 - 100;
 
         field(x, 30, 16, nick, s -> nick = s);
         button("Добавить", x + 145, 30, 55, this::addBot);
-        button("Бот: " + (selected == null ? "нет" : selected), x, 55, 140, this::nextBot);
+        button(selected == null ? "Сейчас: главный (я)" : "Сейчас: " + selected, x, 55, 140, this::next);
         button("Удалить", x + 145, 55, 55, () -> {
             Bot bot = current();
             if (bot != null) bot.close();
             clearAndInit();
         });
         field(x, 80, 256, message, s -> message = s);
-        button("Отправить", x + 145, 80, 55, () -> {
-            Bot bot = current();
-            if (bot != null) bot.say(message);
+        button("Отправить", x + 145, 80, 55, this::sendMessage);
+        button("Главный аккаунт", x, 105, 200, () -> {
+            selected = null;
+            clearAndInit();
         });
     }
 
@@ -60,6 +59,16 @@ public class BotScreen extends Screen {
         return selected == null ? null : Bot.BOTS.get(selected);
     }
 
+    private void sendMessage() {
+        Bot bot = current();
+        if (bot != null) {
+            bot.say(message);
+        } else if (client.player != null && !message.isBlank()) {
+            if (message.startsWith("/")) client.player.networkHandler.sendChatCommand(message.substring(1));
+            else client.player.networkHandler.sendChatMessage(message);
+        }
+    }
+
     private void addBot() {
         if (client.getNetworkHandler() == null) return;
         if (client.getNetworkHandler().getConnection().getAddress() instanceof InetSocketAddress a) {
@@ -69,11 +78,11 @@ public class BotScreen extends Screen {
         }
     }
 
-    private void nextBot() {
+    private void next() {
         List<String> names = new ArrayList<>(Bot.BOTS.keySet());
-        if (names.isEmpty()) return;
         names.sort(String::compareTo);
-        selected = names.get((names.indexOf(selected) + 1) % names.size());
+        int i = selected == null ? 0 : names.indexOf(selected) + 1;
+        selected = i < names.size() ? names.get(i) : null;
         clearAndInit();
     }
 
@@ -86,12 +95,12 @@ public class BotScreen extends Screen {
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         super.render(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer,
-                Text.literal("BotManager: ботов " + Bot.BOTS.size() + "/10"), width / 2, 15, 0xFFFFFFFF);
+                Text.literal("BotManager: ботов " + Bot.BOTS.size()), width / 2, 15, 0xFFFFFFFF);
         Bot bot = current();
         if (bot == null) return;
         List<String> lines = bot.log();
-        int rows = Math.max(1, Math.min(14, (height - 115) / 10));
-        int y = 108;
+        int rows = Math.max(1, Math.min(14, (height - 140) / 10));
+        int y = 132;
         for (String line : lines.subList(Math.max(0, lines.size() - rows), lines.size())) {
             context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(line, 300),
                     width / 2 - 150, y, 0xFFFFFFFF);
