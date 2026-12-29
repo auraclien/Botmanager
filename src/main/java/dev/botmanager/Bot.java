@@ -33,7 +33,7 @@ public final class Bot implements Runnable {
     }
 
     public static void add(String name, String host, int port) {
-        if (!name.matches("[A-Za-z0-9_]{3,16}") || BOTS.containsKey(name) || BOTS.size() >= 10) return;
+        if (!name.matches("[A-Za-z0-9_]{3,16}") || BOTS.containsKey(name)) return;
         Bot bot = new Bot(name, host, port);
         BOTS.put(name, bot);
         Thread t = new Thread(bot, "Bot-" + name);
