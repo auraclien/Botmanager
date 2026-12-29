@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "botmanager",
+  "version": "1.0.0",
+  "name": "BotManager",
+  "environment": "client",
+  "entrypoints": { "client": ["dev.botmanager.BotManagerClient"] },
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.21.11", "fabric-api": "*", "java": ">=21" }
+}
