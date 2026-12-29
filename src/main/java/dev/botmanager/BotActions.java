@@ -6,6 +6,7 @@ import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.EntityHitResult;
+import org.lwjgl.glfw.GLFW;
 
 public final class BotActions {
     private static String follow;
@@ -15,10 +16,15 @@ public final class BotActions {
 
     public static void handle(MinecraftClient client, String line) {
         client.options.pauseOnLostFocus = false;
-        ClientPlayerEntity player = client.player;
-        if (player == null) return;
         String[] p = line.split("\t", 2);
         String arg = p.length > 1 ? p[1] : "";
+        if (p[0].equals("SHOW")) {
+            stop(client);
+            show(client);
+            return;
+        }
+        ClientPlayerEntity player = client.player;
+        if (player == null) return;
         switch (p[0]) {
             case "SAY" -> {
                 if (arg.startsWith("/")) player.networkHandler.sendChatCommand(arg.substring(1));
@@ -38,6 +44,13 @@ public final class BotActions {
             }
             default -> { }
         }
+    }
+
+    public static void show(MinecraftClient client) {
+        long window = client.getWindow().getHandle();
+        GLFW.glfwIconifyWindow(window);
+        GLFW.glfwRestoreWindow(window);
+        GLFW.glfwFocusWindow(window);
     }
 
     public static void stop(MinecraftClient client) {
