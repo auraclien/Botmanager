@@ -15,12 +15,10 @@ public class BotManagerClient implements ClientModInitializer {
         KeyBinding menu = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.botmanager.menu", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_RIGHT_SHIFT, category));
 
-        Net.startBotLoop();
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (menu.wasPressed()) {
                 if (client.currentScreen == null) client.setScreen(new BotScreen());
             }
-            BotActions.tick(client);
         });
     }
 }
