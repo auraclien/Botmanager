@@ -15,6 +15,7 @@ public final class Net {
     public static volatile boolean isMaster = false;
     public static volatile boolean connected = false;
     private static volatile Socket botSocket;
+    private static volatile PrintWriter toMaster;
 
     public static boolean becomeMaster() {
         if (isMaster) return true;
@@ -47,7 +48,13 @@ public final class Net {
             if (name == null) return;
             out = writer(s);
             BOTS.put(name, out);
-            while (in.readLine() != null) { }
+            String line;
+            while ((line = in.readLine()) != null) {
+                if (line.equals("BACK")) {
+                    MinecraftClient c = MinecraftClient.getInstance();
+                    c.execute(() -> BotActions.show(c));
+                }
+            }
         } catch (IOException ignored) {
         } finally {
             if (name != null && out != null) BOTS.remove(name, out);
@@ -61,7 +68,8 @@ public final class Net {
                     try (Socket s = new Socket("127.0.0.1", PORT)) {
                         botSocket = s;
                         MinecraftClient client = MinecraftClient.getInstance();
-                        writer(s).println(client.getSession().getUsername());
+                        toMaster = writer(s);
+                        toMaster.println(client.getSession().getUsername());
                         connected = true;
                         BufferedReader in = reader(s);
                         String line;
@@ -84,6 +92,10 @@ public final class Net {
                 }
             }
         });
+    }
+
+    public static void back() {
+        if (toMaster != null) toMaster.println("BACK");
     }
 
     /** target == null значит всем ботам. */
