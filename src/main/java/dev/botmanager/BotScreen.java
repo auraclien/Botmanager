@@ -6,14 +6,15 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
 
 public class BotScreen extends Screen {
-    private static String target; // null = все
-    private static String typed = "";
+    private static String selected;
+    private static String nick = "";
+    private static String message = "";
     private int knownBots;
-    private boolean portBusy;
 
     public BotScreen() {
         super(Text.literal("BotManager"));
@@ -21,33 +22,33 @@ public class BotScreen extends Screen {
 
     @Override
     protected void init() {
-        knownBots = Net.BOTS.size();
-        int x = width / 2 - 100;
-        if (!Net.isMaster) {
-            button("Сделать это окно главным", x, 70, 200, () -> {
-                portBusy = !Net.becomeMaster();
-                clearAndInit();
-            });
-            return;
+        knownBots = Bot.BOTS.size();
+        if (selected == null || !Bot.BOTS.containsKey(selected)) {
+            selected = Bot.BOTS.keySet().stream().sorted().findFirst().orElse(null);
         }
-        if (target != null && !Net.BOTS.containsKey(target)) target = null;
-        button("Кому: " + (target == null ? "всем" : target), x, 45, 200, this::nextTarget);
+        int x = width / 2 - 100;
 
-        TextFieldWidget field = new TextFieldWidget(textRenderer, x, 70, 140, 20, Text.literal("Чат"));
-        field.setMaxLength(256);
-        field.setText(typed);
-        field.setChangedListener(s -> typed = s);
-        addDrawableChild(field);
-        button("Отправить", x + 145, 70, 55, () -> Net.send(target, "SAY\t" + typed));
-
-        button("За мной", x, 95, 98, () -> {
-            if (client.player != null) Net.send(target, "FOLLOW\t" + client.player.getName().getString());
+        field(x, 30, 16, nick, s -> nick = s);
+        button("Добавить", x + 145, 30, 55, this::addBot);
+        button("Бот: " + (selected == null ? "нет" : selected), x, 55, 140, this::nextBot);
+        button("Удалить", x + 145, 55, 55, () -> {
+            Bot bot = current();
+            if (bot != null) bot.close();
+            clearAndInit();
         });
-        button("Стоп", x + 102, 95, 98, () -> Net.send(target, "STOP"));
-        button("Прыжок", x, 120, 98, () -> Net.send(target, "JUMP"));
-        button("Присесть вкл/выкл", x + 102, 120, 98, () -> Net.send(target, "SNEAK"));
-        button("Атака вкл/выкл", x, 145, 98, () -> Net.send(target, "ATTACK"));
-        button("Выйти с сервера", x + 102, 145, 98, () -> Net.send(target, "LEAVE"));
+        field(x, 80, 256, message, s -> message = s);
+        button("Отправить", x + 145, 80, 55, () -> {
+            Bot bot = current();
+            if (bot != null) bot.say(message);
+        });
+    }
+
+    private void field(int x, int y, int max, String value, java.util.function.Consumer<String> save) {
+        TextFieldWidget field = new TextFieldWidget(textRenderer, x, y, 140, 20, Text.empty());
+        field.setMaxLength(max);
+        field.setText(value);
+        field.setChangedListener(save);
+        addDrawableChild(field);
     }
 
     private void button(String label, int x, int y, int w, Runnable action) {
@@ -55,28 +56,47 @@ public class BotScreen extends Screen {
                 .dimensions(x, y, w, 20).build());
     }
 
-    private void nextTarget() {
-        List<String> names = new ArrayList<>(Net.BOTS.keySet());
+    private Bot current() {
+        return selected == null ? null : Bot.BOTS.get(selected);
+    }
+
+    private void addBot() {
+        if (client.getNetworkHandler() == null) return;
+        if (client.getNetworkHandler().getConnection().getAddress() instanceof InetSocketAddress a) {
+            Bot.add(nick.trim(), a.getHostString(), a.getPort());
+            if (Bot.BOTS.containsKey(nick.trim())) selected = nick.trim();
+            clearAndInit();
+        }
+    }
+
+    private void nextBot() {
+        List<String> names = new ArrayList<>(Bot.BOTS.keySet());
+        if (names.isEmpty()) return;
         names.sort(String::compareTo);
-        int i = target == null ? 0 : names.indexOf(target) + 1;
-        target = i < names.size() ? names.get(i) : null;
+        selected = names.get((names.indexOf(selected) + 1) % names.size());
         clearAndInit();
     }
 
     @Override
     public void tick() {
-        if (knownBots != Net.BOTS.size()) clearAndInit();
+        if (knownBots != Bot.BOTS.size()) clearAndInit();
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         super.render(context, mouseX, mouseY, delta);
-        String status = Net.isMaster ? "Ботов подключено: " + Net.BOTS.size()
-                : portBusy ? "Главное окно уже есть (или порт 25599 занят)"
-                : Net.connected ? "Это окно — бот, подключено к главному"
-                : "Главное окно ещё не выбрано";
-        context.drawCenteredTextWithShadow(textRenderer, title, width / 2, 15, 0xFFFFFFFF);
-        context.drawCenteredTextWithShadow(textRenderer, Text.literal(status), width / 2, 30, 0xFFAAAAAA);
+        context.drawCenteredTextWithShadow(textRenderer,
+                Text.literal("BotManager: ботов " + Bot.BOTS.size() + "/10"), width / 2, 15, 0xFFFFFFFF);
+        Bot bot = current();
+        if (bot == null) return;
+        List<String> lines = bot.log();
+        int rows = Math.max(1, Math.min(14, (height - 115) / 10));
+        int y = 108;
+        for (String line : lines.subList(Math.max(0, lines.size() - rows), lines.size())) {
+            context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(line, 300),
+                    width / 2 - 150, y, 0xFFFFFFFF);
+            y += 10;
+        }
     }
 
     @Override
