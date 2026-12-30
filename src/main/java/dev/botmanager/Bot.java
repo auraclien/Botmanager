@@ -45,7 +45,7 @@ public final class Bot implements Runnable {
         return new ArrayList<>(log);
     }
 
-    private synchronized void print(String line) {
+    synchronized void print(String line) {
         for (String s : line.split("\n")) log.add(s);
         while (log.size() > 100) log.remove(0);
     }
@@ -157,6 +157,7 @@ public final class Bot implements Runnable {
     private void play(int packet, DataInputStream p) throws IOException {
         switch (packet) {
             case 0x0B -> send(0x0A, d -> d.writeFloat(5f));
+            case 0x11, 0x12, 0x14, 0x39 -> BotWindow.receive(this, packet, p.readAllBytes());
             case 0x20 -> throw new IOException(text(readNbt(p, p.readByte())));
             case 0x2B -> {
                 long k = p.readLong();
@@ -185,6 +186,30 @@ public final class Bot implements Runnable {
                 if (!p.readBoolean()) print(text(message));
             }
             default -> { }
+        }
+    }
+
+    public void click(int window, int stateId, int slot, int button, int mode) {
+        try {
+            if (state == PLAY) send(0x11, d -> {
+                writeVarInt(d, window);
+                writeVarInt(d, stateId);
+                d.writeShort(slot);
+                d.writeByte(button);
+                writeVarInt(d, mode);
+                writeVarInt(d, 0);
+                d.writeBoolean(false);
+            });
+        } catch (IOException e) {
+            print("Ошибка клика: " + e.getMessage());
+        }
+    }
+
+    public void closeWindow(int window) {
+        try {
+            if (state == PLAY) send(0x12, d -> writeVarInt(d, window));
+        } catch (IOException e) {
+            print("Ошибка: " + e.getMessage());
         }
     }
 
@@ -219,7 +244,7 @@ public final class Bot implements Runnable {
                     d.writeByte(0);
                 });
             }
-            print("> " + (message.startsWith("/login") || message.startsWith("/reg") ? "(вход)" : message));
+            print("> " + (message.matches("(?i)/(l|login|reg|register) .*") ? "(вход)" : message));
         } catch (IOException e) {
             print("Не отправлено: " + e.getMessage());
         }
