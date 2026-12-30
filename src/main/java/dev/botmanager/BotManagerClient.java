@@ -19,6 +19,7 @@ public class BotManagerClient implements ClientModInitializer {
             while (menu.wasPressed()) {
                 if (client.currentScreen == null) client.setScreen(new BotScreen());
             }
+            Switcher.tick(client);
         });
     }
 }
