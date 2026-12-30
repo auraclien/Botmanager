@@ -23,7 +23,7 @@ public final class Bot implements Runnable {
     private volatile OutputStream out;
     private volatile int state = LOGIN;
     private int compression = -1;
-    private boolean loaded;
+    private volatile boolean loaded;
     private volatile double x, y, z;
     private volatile float yaw, pitch;
     private volatile boolean walking;
@@ -185,6 +185,7 @@ public final class Bot implements Runnable {
                 z = (flags & 4) != 0 ? z + pz : pz;
                 yaw = (flags & 8) != 0 ? yaw + ry : ry;
                 pitch = (flags & 16) != 0 ? pitch + rp : rp;
+                if (walking) print("Сервер вернул бота назад");
                 walking = false;
                 send(0x00, d -> writeVarInt(d, teleport));
                 if (!loaded) {
@@ -208,13 +209,20 @@ public final class Bot implements Runnable {
 
     /** Один блок: forward 1/-1, right 1/-1. Без учёта стен и ям. */
     public void walk(int forward, int right) {
-        if (state != PLAY || !loaded || walking) return;
+        if (state != PLAY || !loaded) {
+            print("Не иду: сервер ещё не прислал позицию");
+            return;
+        }
+        if (walking) return;
         walking = true;
         double r = Math.toRadians(yaw);
         double dx = (-Math.sin(r) * forward - Math.cos(r) * right) * 0.2;
         double dz = (Math.cos(r) * forward - Math.sin(r) * right) * 0.2;
+        int keys = (forward > 0 ? 1 : 0) | (forward < 0 ? 2 : 0) | (right < 0 ? 4 : 0) | (right > 0 ? 8 : 0);
         Thread t = new Thread(() -> {
             try {
+                print("Иду от " + Math.round(x) + " " + Math.round(y) + " " + Math.round(z));
+                send(0x2A, d -> d.writeByte(keys));
                 for (int i = 0; i < 5 && walking; i++) {
                     x += dx;
                     z += dz;
@@ -224,8 +232,11 @@ public final class Bot implements Runnable {
                         d.writeDouble(z);
                         d.writeByte(1);
                     });
+                    send(0x0C, d -> { });
                     Thread.sleep(50);
                 }
+                send(0x2A, d -> d.writeByte(0));
+                send(0x0C, d -> { });
             } catch (IOException | InterruptedException e) {
                 print("Не пошёл: " + e.getMessage());
             }
