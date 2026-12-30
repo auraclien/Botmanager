@@ -19,7 +19,8 @@ public class BotWindow extends Screen {
     }
 
     private static final Map<Bot, Data> DATA = new HashMap<>();
-    private static boolean drop;
+    private static final String[] MODES = {"ЛКМ", "ПКМ", "Выбросить"};
+    private static int mode;
     private final Bot bot;
     private int shown;
 
@@ -83,21 +84,34 @@ public class BotWindow extends Screen {
         shown = slots().size();
         for (int i = 0; i < shown; i++) {
             int slot = i;
-            add("", slotX(i), slotY(i), 20, () ->
-                    bot.click(data().window, data().state, slot, drop ? 1 : 0, drop ? 4 : 0));
+            add("", slotX(i), slotY(i), 20, () -> bot.click(data().window, data().state, slot,
+                    mode == 0 ? 0 : 1, mode == 2 ? 4 : 0));
         }
-        int x = width / 2 - 100;
-        add(drop ? "Нажатие: выбросить" : "Нажатие: выбрать", x, 30, 200, () -> {
-            drop = !drop;
+        int x = width / 2 - 140;
+        add("Нажатие по слоту: " + MODES[mode], width / 2 - 100, 30, 200, () -> {
+            mode = (mode + 1) % 3;
             clearAndInit();
         });
-        int y = height - 25;
-        add("Выбросить всё", x - 40, y, 90, this::dropAll);
-        add("Закрыть меню", x + 55, y, 90, () -> {
+
+        int y = height - 75;
+        add("Вперёд", x + 95, y, 90, () -> bot.walk(1, 0));
+        add("Влево", x, y + 25, 90, () -> bot.walk(0, -1));
+        add("Назад", x + 95, y + 25, 90, () -> bot.walk(-1, 0));
+        add("Вправо", x + 190, y + 25, 90, () -> bot.walk(0, 1));
+
+        add("Слот: " + (bot.slot + 1), x, y, 90, () -> {
+            bot.hold((bot.slot + 1) % 9);
+            clearAndInit();
+        });
+        add("ПКМ предметом", x + 190, y, 90, bot::use);
+        add("ЛКМ рукой", x + 190, y - 25, 90, bot::swing);
+
+        add("Выбросить всё", x, y + 50, 90, this::dropAll);
+        add("Закрыть меню", x + 95, y + 50, 90, () -> {
             if (data().window != 0) bot.closeWindow(data().window);
             data().window = 0;
         });
-        add("Назад", x + 150, y, 90, () -> client.setScreen(new BotScreen()));
+        add("К ботам", x + 190, y + 50, 90, () -> client.setScreen(new BotScreen()));
     }
 
     private void add(String label, int x, int y, int w, Runnable action) {
