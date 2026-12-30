@@ -15,6 +15,7 @@ public final class Bot implements Runnable {
     private static final int LOGIN = 0, CONFIG = 1, PLAY = 2;
 
     public final String name;
+    public volatile int slot;
     private final String host;
     private final int port;
     private final List<String> log = new ArrayList<>();
@@ -23,6 +24,10 @@ public final class Bot implements Runnable {
     private volatile int state = LOGIN;
     private int compression = -1;
     private boolean loaded;
+    private volatile double x, y, z;
+    private volatile float yaw, pitch;
+    private volatile boolean walking;
+    private int sequence;
 
     private interface Body { void write(DataOutputStream d) throws IOException; }
 
@@ -169,6 +174,18 @@ public final class Bot implements Runnable {
             }
             case 0x46 -> {
                 int teleport = readVarInt(p);
+                double px = p.readDouble(), py = p.readDouble(), pz = p.readDouble();
+                p.readDouble();
+                p.readDouble();
+                p.readDouble();
+                float ry = p.readFloat(), rp = p.readFloat();
+                int flags = p.readInt();
+                x = (flags & 1) != 0 ? x + px : px;
+                y = (flags & 2) != 0 ? y + py : py;
+                z = (flags & 4) != 0 ? z + pz : pz;
+                yaw = (flags & 8) != 0 ? yaw + ry : ry;
+                pitch = (flags & 16) != 0 ? pitch + rp : rp;
+                walking = false;
                 send(0x00, d -> writeVarInt(d, teleport));
                 if (!loaded) {
                     loaded = true;
@@ -189,12 +206,76 @@ public final class Bot implements Runnable {
         }
     }
 
-    public void click(int window, int stateId, int slot, int button, int mode) {
+    /** Один блок: forward 1/-1, right 1/-1. Без учёта стен и ям. */
+    public void walk(int forward, int right) {
+        if (state != PLAY || !loaded || walking) return;
+        walking = true;
+        double r = Math.toRadians(yaw);
+        double dx = (-Math.sin(r) * forward - Math.cos(r) * right) * 0.2;
+        double dz = (Math.cos(r) * forward - Math.sin(r) * right) * 0.2;
+        Thread t = new Thread(() -> {
+            try {
+                for (int i = 0; i < 5 && walking; i++) {
+                    x += dx;
+                    z += dz;
+                    send(0x1D, d -> {
+                        d.writeDouble(x);
+                        d.writeDouble(y);
+                        d.writeDouble(z);
+                        d.writeByte(1);
+                    });
+                    Thread.sleep(50);
+                }
+            } catch (IOException | InterruptedException e) {
+                print("Не пошёл: " + e.getMessage());
+            }
+            walking = false;
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Взять слот хотбара (0-8). */
+    public void hold(int newSlot) {
+        slot = newSlot;
+        try {
+            if (state == PLAY) send(0x34, d -> d.writeShort(newSlot));
+        } catch (IOException e) {
+            print("Ошибка: " + e.getMessage());
+        }
+    }
+
+    /** ПКМ предметом в руке (компас в хабе). */
+    public void use() {
+        try {
+            if (state != PLAY) return;
+            int number = ++sequence;
+            send(0x40, d -> {
+                writeVarInt(d, 0);
+                writeVarInt(d, number);
+                d.writeFloat(yaw);
+                d.writeFloat(pitch);
+            });
+        } catch (IOException e) {
+            print("Ошибка: " + e.getMessage());
+        }
+    }
+
+    /** ЛКМ (взмах рукой). */
+    public void swing() {
+        try {
+            if (state == PLAY) send(0x3C, d -> writeVarInt(d, 0));
+        } catch (IOException e) {
+            print("Ошибка: " + e.getMessage());
+        }
+    }
+
+    public void click(int window, int stateId, int clicked, int button, int mode) {
         try {
             if (state == PLAY) send(0x11, d -> {
                 writeVarInt(d, window);
                 writeVarInt(d, stateId);
-                d.writeShort(slot);
+                d.writeShort(clicked);
                 d.writeByte(button);
                 writeVarInt(d, mode);
                 writeVarInt(d, 0);
@@ -262,8 +343,8 @@ public final class Bot implements Runnable {
         if (compression >= 0) {
             if (data.length >= compression) {
                 writeVarInt(f, data.length);
-                try (DeflaterOutputStream z = new DeflaterOutputStream(f)) {
-                    z.write(data);
+                try (DeflaterOutputStream z2 = new DeflaterOutputStream(f)) {
+                    z2.write(data);
                 }
             } else {
                 writeVarInt(f, 0);
@@ -350,7 +431,7 @@ public final class Bot implements Runnable {
     private static String text(Object o) {
         StringBuilder b = new StringBuilder();
         if (o instanceof String s) b.append(s);
-        else if (o instanceof List<?> list) list.forEach(x -> b.append(text(x)));
+        else if (o instanceof List<?> list) list.forEach(v -> b.append(text(v)));
         else if (o instanceof Map<?, ?> m) {
             for (String key : new String[]{"", "text", "translate", "with", "extra"}) {
                 if (m.containsKey(key)) b.append(text(m.get(key)));
