@@ -11,39 +11,93 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class BotScreen extends Screen {
-    private static String selected; // null = главный аккаунт
+    private static final int ROWS = 8;
+    private static String selected;
     private static String nick = "";
     private static String message = "";
-    private int knownBots;
+    private static int page;
+    private String shown = "";
 
     public BotScreen() {
         super(Text.literal("BotManager"));
     }
 
+    private static List<String> names() {
+        List<String> list = new ArrayList<>(Bot.BOTS.keySet());
+        list.sort(String::compareTo);
+        return list;
+    }
+
+    private static String status(String name) {
+        Bot bot = Bot.BOTS.get(name);
+        if (bot == null) return "нет";
+        List<String> log = bot.log();
+        if (log.stream().anyMatch(s -> s.startsWith("Отключён"))) return "не в сети";
+        if (log.contains("Зашёл на сервер") || log.size() >= 100) return "в игре";
+        return "вход...";
+    }
+
+    private static String snapshot() {
+        StringBuilder b = new StringBuilder();
+        for (String n : names()) b.append(n).append(status(n));
+        return b.toString();
+    }
+
     @Override
     protected void init() {
-        knownBots = Bot.BOTS.size();
-        if (selected != null && !Bot.BOTS.containsKey(selected)) selected = null;
-        int x = width / 2 - 100;
+        shown = snapshot();
+        List<String> names = names();
+        if (selected == null || !names.contains(selected)) selected = names.isEmpty() ? null : names.get(0);
+        if (page * ROWS >= names.size()) page = 0;
+        int left = width / 2 - 210;
+        int right = width / 2 + 5;
 
-        field(x, 30, 16, nick, s -> nick = s);
-        button("Добавить", x + 145, 30, 55, this::addBot);
-        button(selected == null ? "Сейчас: главный (я)" : "Сейчас: " + selected, x, 55, 140, this::next);
-        button("Удалить", x + 145, 55, 55, () -> {
-            Bot bot = current();
-            if (bot != null) bot.close();
+        int y = 35;
+        for (String n : names.subList(page * ROWS, Math.min(names.size(), (page + 1) * ROWS))) {
+            String state = status(n);
+            button((n.equals(selected) ? "> " : "") + n + " | " + state, left, y, 180, () -> {
+                selected = n;
+                clearAndInit();
+            });
+            button(state.equals("не в сети") ? "▶" : "■", left + 184, y, 20, () -> {
+                Bot bot = Bot.BOTS.get(n);
+                if (bot == null) return;
+                bot.close();
+                if (state.equals("не в сети")) add(n);
+                clearAndInit();
+            });
+            y += 22;
+        }
+        if (names.size() > ROWS) {
+            button("Ещё боты", left, 213, 204, () -> {
+                page++;
+                clearAndInit();
+            });
+        }
+
+        field(left, 238, 180, 16, nick, s -> nick = s);
+        button("+", left + 184, 238, 20, () -> {
+            add(nick.trim());
             clearAndInit();
         });
-        field(x, 80, 256, message, s -> message = s);
-        button("Отправить", x + 145, 80, 55, this::sendMessage);
-        button("Главный аккаунт", x, 105, 200, () -> {
-            selected = null;
-            clearAndInit();
+
+        field(right, 238, 140, 256, message, s -> message = s);
+        button("Отправить", right + 144, 238, 60, () -> {
+            Bot bot = selected == null ? null : Bot.BOTS.get(selected);
+            if (bot != null) bot.say(message);
         });
     }
 
-    private void field(int x, int y, int max, String value, java.util.function.Consumer<String> save) {
-        TextFieldWidget field = new TextFieldWidget(textRenderer, x, y, 140, 20, Text.empty());
+    private void add(String name) {
+        if (client.getNetworkHandler() == null) return;
+        if (client.getNetworkHandler().getConnection().getAddress() instanceof InetSocketAddress a) {
+            Bot.add(name, a.getHostString(), a.getPort());
+            if (Bot.BOTS.containsKey(name)) selected = name;
+        }
+    }
+
+    private void field(int x, int y, int w, int max, String value, java.util.function.Consumer<String> save) {
+        TextFieldWidget field = new TextFieldWidget(textRenderer, x, y, w, 20, Text.empty());
         field.setMaxLength(max);
         field.setText(value);
         field.setChangedListener(save);
@@ -55,40 +109,9 @@ public class BotScreen extends Screen {
                 .dimensions(x, y, w, 20).build());
     }
 
-    private Bot current() {
-        return selected == null ? null : Bot.BOTS.get(selected);
-    }
-
-    private void sendMessage() {
-        Bot bot = current();
-        if (bot != null) {
-            bot.say(message);
-        } else if (client.player != null && !message.isBlank()) {
-            if (message.startsWith("/")) client.player.networkHandler.sendChatCommand(message.substring(1));
-            else client.player.networkHandler.sendChatMessage(message);
-        }
-    }
-
-    private void addBot() {
-        if (client.getNetworkHandler() == null) return;
-        if (client.getNetworkHandler().getConnection().getAddress() instanceof InetSocketAddress a) {
-            Bot.add(nick.trim(), a.getHostString(), a.getPort());
-            if (Bot.BOTS.containsKey(nick.trim())) selected = nick.trim();
-            clearAndInit();
-        }
-    }
-
-    private void next() {
-        List<String> names = new ArrayList<>(Bot.BOTS.keySet());
-        names.sort(String::compareTo);
-        int i = selected == null ? 0 : names.indexOf(selected) + 1;
-        selected = i < names.size() ? names.get(i) : null;
-        clearAndInit();
-    }
-
     @Override
     public void tick() {
-        if (knownBots != Bot.BOTS.size()) clearAndInit();
+        if (!shown.equals(snapshot())) clearAndInit();
     }
 
     @Override
@@ -96,14 +119,13 @@ public class BotScreen extends Screen {
         super.render(context, mouseX, mouseY, delta);
         context.drawCenteredTextWithShadow(textRenderer,
                 Text.literal("BotManager: ботов " + Bot.BOTS.size()), width / 2, 15, 0xFFFFFFFF);
-        Bot bot = current();
+        Bot bot = selected == null ? null : Bot.BOTS.get(selected);
         if (bot == null) return;
         List<String> lines = bot.log();
-        int rows = Math.max(1, Math.min(14, (height - 140) / 10));
-        int y = 132;
-        for (String line : lines.subList(Math.max(0, lines.size() - rows), lines.size())) {
-            context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(line, 300),
-                    width / 2 - 150, y, 0xFFFFFFFF);
+        int y = 37;
+        for (String line : lines.subList(Math.max(0, lines.size() - 19), lines.size())) {
+            context.drawTextWithShadow(textRenderer, textRenderer.trimToWidth(line, 205),
+                    width / 2 + 5, y, 0xFFFFFFFF);
             y += 10;
         }
     }
