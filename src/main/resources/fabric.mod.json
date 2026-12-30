@@ -5,5 +5,6 @@
   "name": "BotManager",
   "environment": "client",
   "entrypoints": { "client": ["dev.botmanager.BotManagerClient"] },
+  "mixins": ["botmanager.mixins.json"],
   "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.21.11", "fabric-api": "*", "java": ">=21" }
 }
