@@ -1,33 +1,49 @@
 package dev.botmanager;
 
+import net.fabricmc.loader.api.FabricLoader;
+
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
 
-/** Бот без окна для серверов без лицензии. Протокол 774 (Minecraft 1.21.11). */
+/** Протокол 774 (Minecraft 1.21.11), только серверы без лицензии. */
 public final class Bot implements Runnable {
     public static final Map<String, Bot> BOTS = new ConcurrentHashMap<>();
+    public static final Map<String, String> SAVED = new ConcurrentSkipListMap<>();
+    private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("botmanager.txt");
     private static final int LOGIN = 0, CONFIG = 1, PLAY = 2;
+
+    static {
+        try {
+            if (Files.exists(FILE)) {
+                for (String line : Files.readAllLines(FILE)) {
+                    String[] p = line.split("\t", 2);
+                    SAVED.put(p[0], p.length > 1 ? p[1] : "");
+                }
+            }
+        } catch (IOException ignored) {
+        }
+    }
 
     public final String name;
     public volatile int slot;
+    public volatile String status = "вход";
     private final String host;
     private final int port;
     private final List<String> log = new ArrayList<>();
     private volatile Socket socket;
     private volatile OutputStream out;
-    private volatile int state = LOGIN;
-    private int compression = -1;
-    private volatile boolean loaded;
-    private volatile double x, y, z;
-    private volatile float yaw, pitch;
-    private volatile boolean walking;
-    private int sequence;
+    private volatile int state;
+    private int compression, sequence;
+    private boolean loaded, loginSent;
 
     private interface Body { void write(DataOutputStream d) throws IOException; }
 
@@ -37,8 +53,18 @@ public final class Bot implements Runnable {
         this.port = port;
     }
 
+    public static void save() {
+        List<String> lines = new ArrayList<>();
+        SAVED.forEach((n, p) -> lines.add(n + "\t" + p));
+        try {
+            Files.write(FILE, lines);
+        } catch (IOException ignored) {
+        }
+    }
+
     public static void add(String name, String host, int port) {
         if (!name.matches("[A-Za-z0-9_]{3,16}") || BOTS.containsKey(name)) return;
+        if (SAVED.putIfAbsent(name, "") == null) save();
         Bot bot = new Bot(name, host, port);
         BOTS.put(name, bot);
         Thread t = new Thread(bot, "Bot-" + name);
@@ -65,6 +91,33 @@ public final class Bot implements Runnable {
 
     @Override
     public void run() {
+        int fails = 0;
+        while (BOTS.get(name) == this) {
+            long start = System.currentTimeMillis();
+            connect();
+            if (BOTS.get(name) != this) break;
+            fails = System.currentTimeMillis() - start > 60000 ? 0 : fails + 1;
+            if (fails >= 5) {
+                print("Перезаход остановлен");
+                break;
+            }
+            status = "перезаход";
+            print("Перезайду через 30 секунд");
+            try {
+                Thread.sleep(30000);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+        status = "не в сети";
+    }
+
+    private void connect() {
+        state = LOGIN;
+        compression = -1;
+        loaded = false;
+        loginSent = false;
+        status = "вход";
         try (Socket s = new Socket()) {
             socket = s;
             s.connect(new InetSocketAddress(host, port), 10000);
@@ -72,7 +125,6 @@ public final class Bot implements Runnable {
             out = s.getOutputStream();
             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
             print("Подключаюсь...");
-
             send(0x00, d -> {
                 writeVarInt(d, 774);
                 writeString(d, host);
@@ -84,7 +136,6 @@ public final class Bot implements Runnable {
                 writeString(d, name);
                 writeUuid(d, id);
             });
-
             while (BOTS.get(name) == this) {
                 byte[] frame = new byte[readVarInt(in)];
                 in.readFully(frame);
@@ -143,6 +194,7 @@ public final class Bot implements Runnable {
             case 0x03 -> {
                 send(0x03, d -> { });
                 state = PLAY;
+                status = "в игре";
                 print("Зашёл на сервер");
             }
             case 0x04 -> {
@@ -174,19 +226,6 @@ public final class Bot implements Runnable {
             }
             case 0x46 -> {
                 int teleport = readVarInt(p);
-                double px = p.readDouble(), py = p.readDouble(), pz = p.readDouble();
-                p.readDouble();
-                p.readDouble();
-                p.readDouble();
-                float ry = p.readFloat(), rp = p.readFloat();
-                int flags = p.readInt();
-                x = (flags & 1) != 0 ? x + px : px;
-                y = (flags & 2) != 0 ? y + py : py;
-                z = (flags & 4) != 0 ? z + pz : pz;
-                yaw = (flags & 8) != 0 ? yaw + ry : ry;
-                pitch = (flags & 16) != 0 ? pitch + rp : rp;
-                if (walking) print("Сервер вернул бота назад");
-                walking = false;
                 send(0x00, d -> writeVarInt(d, teleport));
                 if (!loaded) {
                     loaded = true;
@@ -198,108 +237,61 @@ public final class Bot implements Runnable {
                 send(0x0F, d -> { });
                 state = CONFIG;
                 loaded = false;
+                clientInfo();
             }
             case 0x77 -> {
                 Object message = readNbt(p, p.readByte());
-                if (!p.readBoolean()) print(text(message));
+                if (p.readBoolean()) return;
+                String line = text(message);
+                print(line);
+                String password = SAVED.getOrDefault(name, "");
+                if (!loginSent && !password.isEmpty() && line.toLowerCase().contains("/login")) {
+                    loginSent = true;
+                    say("/login " + password);
+                }
             }
             default -> { }
         }
     }
 
-    /** Один блок: forward 1/-1, right 1/-1. Без учёта стен и ям. */
-    public void walk(int forward, int right) {
-        if (state != PLAY || !loaded) {
-            print("Не иду: сервер ещё не прислал позицию");
-            return;
-        }
-        if (walking) return;
-        walking = true;
-        double r = Math.toRadians(yaw);
-        double dx = (-Math.sin(r) * forward - Math.cos(r) * right) * 0.2;
-        double dz = (Math.cos(r) * forward - Math.sin(r) * right) * 0.2;
-        int keys = (forward > 0 ? 1 : 0) | (forward < 0 ? 2 : 0) | (right < 0 ? 4 : 0) | (right > 0 ? 8 : 0);
-        Thread t = new Thread(() -> {
-            try {
-                print("Иду от " + Math.round(x) + " " + Math.round(y) + " " + Math.round(z));
-                send(0x2A, d -> d.writeByte(keys));
-                for (int i = 0; i < 5 && walking; i++) {
-                    x += dx;
-                    z += dz;
-                    send(0x1D, d -> {
-                        d.writeDouble(x);
-                        d.writeDouble(y);
-                        d.writeDouble(z);
-                        d.writeByte(1);
-                    });
-                    send(0x0C, d -> { });
-                    Thread.sleep(50);
-                }
-                send(0x2A, d -> d.writeByte(0));
-                send(0x0C, d -> { });
-            } catch (IOException | InterruptedException e) {
-                print("Не пошёл: " + e.getMessage());
-            }
-            walking = false;
-        });
-        t.setDaemon(true);
-        t.start();
-    }
-
-    /** Взять слот хотбара (0-8). */
     public void hold(int newSlot) {
         slot = newSlot;
-        try {
-            if (state == PLAY) send(0x34, d -> d.writeShort(newSlot));
-        } catch (IOException e) {
-            print("Ошибка: " + e.getMessage());
-        }
+        action(0x34, d -> d.writeShort(newSlot));
     }
 
-    /** ПКМ предметом в руке (компас в хабе). */
     public void use() {
-        try {
-            if (state != PLAY) return;
-            int number = ++sequence;
-            send(0x40, d -> {
-                writeVarInt(d, 0);
-                writeVarInt(d, number);
-                d.writeFloat(yaw);
-                d.writeFloat(pitch);
-            });
-        } catch (IOException e) {
-            print("Ошибка: " + e.getMessage());
-        }
+        int number = ++sequence;
+        action(0x40, d -> {
+            writeVarInt(d, 0);
+            writeVarInt(d, number);
+            d.writeFloat(0);
+            d.writeFloat(0);
+        });
     }
 
-    /** ЛКМ (взмах рукой). */
     public void swing() {
-        try {
-            if (state == PLAY) send(0x3C, d -> writeVarInt(d, 0));
-        } catch (IOException e) {
-            print("Ошибка: " + e.getMessage());
-        }
+        action(0x3C, d -> writeVarInt(d, 0));
     }
 
     public void click(int window, int stateId, int clicked, int button, int mode) {
-        try {
-            if (state == PLAY) send(0x11, d -> {
-                writeVarInt(d, window);
-                writeVarInt(d, stateId);
-                d.writeShort(clicked);
-                d.writeByte(button);
-                writeVarInt(d, mode);
-                writeVarInt(d, 0);
-                d.writeBoolean(false);
-            });
-        } catch (IOException e) {
-            print("Ошибка клика: " + e.getMessage());
-        }
+        action(0x11, d -> {
+            writeVarInt(d, window);
+            writeVarInt(d, stateId);
+            d.writeShort(clicked);
+            d.writeByte(button);
+            writeVarInt(d, mode);
+            writeVarInt(d, 0);
+            d.writeBoolean(false);
+        });
     }
 
     public void closeWindow(int window) {
+        action(0x12, d -> writeVarInt(d, window));
+    }
+
+    private void action(int packet, Body body) {
         try {
-            if (state == PLAY) send(0x12, d -> writeVarInt(d, window));
+            if (state == PLAY) send(packet, body);
         } catch (IOException e) {
             print("Ошибка: " + e.getMessage());
         }
@@ -315,31 +307,26 @@ public final class Bot implements Runnable {
         }
     }
 
-    /** Сообщение или /команда от имени бота. */
     public void say(String message) {
         if (message.isBlank()) return;
         if (state != PLAY) {
             print("Бот ещё не на сервере");
             return;
         }
-        try {
-            if (message.startsWith("/")) {
-                send(0x06, d -> writeString(d, message.substring(1)));
-            } else {
-                send(0x08, d -> {
-                    writeString(d, message);
-                    d.writeLong(System.currentTimeMillis());
-                    d.writeLong(0);
-                    d.writeBoolean(false);
-                    writeVarInt(d, 0);
-                    d.write(new byte[3]);
-                    d.writeByte(0);
-                });
-            }
-            print("> " + (message.matches("(?i)/(l|login|reg|register) .*") ? "(вход)" : message));
-        } catch (IOException e) {
-            print("Не отправлено: " + e.getMessage());
+        if (message.startsWith("/")) {
+            action(0x06, d -> writeString(d, message.substring(1)));
+        } else {
+            action(0x08, d -> {
+                writeString(d, message);
+                d.writeLong(System.currentTimeMillis());
+                d.writeLong(0);
+                d.writeBoolean(false);
+                writeVarInt(d, 0);
+                d.write(new byte[3]);
+                d.writeByte(0);
+            });
         }
+        print("> " + (message.matches("(?i)/(l|login|reg|register) .*") ? "(вход)" : message));
     }
 
     private synchronized void send(int packet, Body body) throws IOException {
@@ -348,14 +335,13 @@ public final class Bot implements Runnable {
         writeVarInt(d, packet);
         body.write(d);
         byte[] data = raw.toByteArray();
-
         ByteArrayOutputStream framed = new ByteArrayOutputStream();
         DataOutputStream f = new DataOutputStream(framed);
         if (compression >= 0) {
             if (data.length >= compression) {
                 writeVarInt(f, data.length);
-                try (DeflaterOutputStream z2 = new DeflaterOutputStream(f)) {
-                    z2.write(data);
+                try (DeflaterOutputStream z = new DeflaterOutputStream(f)) {
+                    z.write(data);
                 }
             } else {
                 writeVarInt(f, 0);
